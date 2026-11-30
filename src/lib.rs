@@ -454,9 +454,11 @@ impl NativeGrpcFront {
             return Ok(None);
         }
         let items = PyList::empty(py);
+        let mut spent = Vec::new();
         for event in batch {
-            items.append(event_details_tuple(py, event)?)?;
+            items.append(event_details_tuple(py, event, &mut spent)?)?;
         }
+        self.release(py, spent);
         Ok(Some(items))
     }
 
@@ -758,7 +760,7 @@ impl NativeGrpcFront {
         py: Python<'py>,
         max_events: usize,
         timeout_ms: Option<u64>,
-        convert: fn(Python<'py>, Event) -> PyResult<Bound<'py, PyTuple>>,
+        convert: fn(Python<'py>, Event, &mut Vec<Payload>) -> PyResult<Bound<'py, PyTuple>>,
     ) -> PyResult<Option<Bound<'py, PyList>>> {
         if max_events == 0 {
             return Err(PyValueError::new_err("max_events must be greater than 0"));
@@ -794,10 +796,20 @@ impl NativeGrpcFront {
             return Ok(None);
         }
         let items = PyList::empty(py);
+        let mut spent = Vec::new();
         for event in batch {
-            items.append(convert(py, event)?)?;
+            items.append(convert(py, event, &mut spent)?)?;
         }
+        self.release(py, spent);
         Ok(Some(items))
+    }
+
+    /// Frees request frames without the GIL: they come from the io threads'
+    /// malloc arenas, so freeing them can wait on those arenas' locks.
+    fn release(&self, py: Python<'_>, spent: Vec<Payload>) {
+        if !spent.is_empty() {
+            py.detach(move || drop(spent));
+        }
     }
 }
 
@@ -845,7 +857,14 @@ fn metadata_map(items: Vec<(String, Bound<'_, PyAny>)>) -> PyResult<MetadataMap>
     Ok(metadata)
 }
 
-fn event_tuple<'py>(py: Python<'py>, event: Event) -> PyResult<Bound<'py, PyTuple>> {
+// Requests in at least this many frames are freed after the GIL is released.
+const RELEASE_FRAMES: usize = 16;
+
+fn event_tuple<'py>(
+    py: Python<'py>,
+    event: Event,
+    spent: &mut Vec<Payload>,
+) -> PyResult<Bound<'py, PyTuple>> {
     match event {
         Event::Call {
             call_id,
@@ -858,14 +877,11 @@ fn event_tuple<'py>(py: Python<'py>, event: Event) -> PyResult<Bound<'py, PyTupl
                 ClientKey::Id(id) => PyBytes::new(py, &id).into_any(),
                 ClientKey::Peer(peer) => peer.address.as_ref().into_pyobject(py)?.into_any(),
             };
-            (
-                EVENT_CALL,
-                call_id,
-                method_id,
-                payload_bytes(py, &payload)?,
-                key,
-            )
-                .into_pyobject(py)
+            let bytes = payload_bytes(py, &payload)?;
+            if matches!(&payload, Payload::Frames(frames, _) if frames.len() >= RELEASE_FRAMES) {
+                spent.push(payload);
+            }
+            (EVENT_CALL, call_id, method_id, bytes, key).into_pyobject(py)
         }
         Event::Cancel { call_id } => {
             (EVENT_CANCEL, call_id, 0u32, py.None(), py.None()).into_pyobject(py)
@@ -905,7 +921,11 @@ fn payload_bytes<'py>(py: Python<'py>, payload: &Payload) -> PyResult<Bound<'py,
     }
 }
 
-fn event_details_tuple<'py>(py: Python<'py>, event: Event) -> PyResult<Bound<'py, PyTuple>> {
+fn event_details_tuple<'py>(
+    py: Python<'py>,
+    event: Event,
+    spent: &mut Vec<Payload>,
+) -> PyResult<Bound<'py, PyTuple>> {
     let details = match &event {
         Event::Call {
             details: Some(details),
@@ -921,7 +941,7 @@ fn event_details_tuple<'py>(py: Python<'py>, event: Event) -> PyResult<Bound<'py
         } => details_tuple(py, details)?.into_any(),
         _ => py.None().into_bound(py),
     };
-    let base = event_tuple(py, event)?;
+    let base = event_tuple(py, event, spent)?;
     let mut items: Vec<Bound<'py, PyAny>> = base.iter().collect();
     items.push(details);
     PyTuple::new(py, items)
