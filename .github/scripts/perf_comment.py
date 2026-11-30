@@ -15,7 +15,7 @@ import sys
 
 MARKER = "<!-- perf-results -->"
 METRICS = {"cpu_us": "CPU µs/call", "vcs": "context switches/call"}
-VERDICTS = {"no change", "improvement", "suspect", "regression"}
+VERDICTS = {"no change", "improvement", "suspect", "regression", "not judged"}
 FLAGGED = {"suspect", "regression"}
 SCENARIO = re.compile(r"[\w .()-]{1,60}")
 SHA = re.compile(r"[0-9a-f]{40}")
