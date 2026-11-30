@@ -44,6 +44,7 @@ class Scenario(NamedTuple):
     response: Optional[int] = None  # None echoes the request
     messages: int = 16  # per stream
     judge_switches: bool = True
+    cpu_threshold: float = 0.10
 
 
 # The large-message ones cover framing and copying, which 64-byte calls hardly
@@ -64,14 +65,16 @@ SCENARIOS = {
         "lowlevel", UNARY, 200, 64, MIB, judge_switches=False
     ),
     "server() 1 MiB stream": Scenario(
-        "sync", STREAM, 100, 64, MIB, 4, judge_switches=False
+        "sync", STREAM, 100, 64, MIB, 4, judge_switches=False, cpu_threshold=0.25
     ),
 }
 
 # Smallest change reported as a regression or an improvement: twice the
 # largest change seen in 20 runs comparing a build with itself on GitHub's
-# runners (4.6% CPU, 3.3% switches), and at least 10% for CPU.
-THRESHOLDS = {"cpu_us": 0.10, "vcs": 0.07}
+# runners (4.6% CPU, 3.3% switches), and at least 10% for CPU. For the 1 MiB
+# scenarios, 5 such runs gave 2.8% (request), 3.0% (response) and 11.0%
+# (stream), hence the stream's own CPU threshold.
+THRESHOLDS = {"vcs": 0.07}
 METRICS = {"cpu_us": "CPU µs/call", "vcs": "context switches/call"}
 
 
@@ -289,7 +292,12 @@ def compare(base: str, head: str, rounds: int, seed: int) -> dict:
                 "change": statistics.median(ratios) - 1,
                 "worse": sum(r > 1 for r in ratios),
                 "verdict": (
-                    verdict(ratios, THRESHOLDS[metric])
+                    verdict(
+                        ratios,
+                        SCENARIOS[scenario].cpu_threshold
+                        if metric == "cpu_us"
+                        else THRESHOLDS[metric],
+                    )
                     if metric == "cpu_us" or SCENARIOS[scenario].judge_switches
                     else "not judged"
                 ),
