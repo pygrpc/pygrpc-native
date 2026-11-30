@@ -26,22 +26,46 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import NamedTuple, Optional
 
 UNARY = "/bench.Echo/Unary"
 STREAM = "/bench.Echo/Stream"
-STREAM_MESSAGES = 16
-PAYLOAD = b"x" * 64
+MIB = 1 << 20
 CLIENT_PROCS = 2
 CLIENT_THREADS = 4
 WARMUP_CALLS = 50
 
-# scenario: (server kind, method, calls per client thread)
+
+class Scenario(NamedTuple):
+    kind: str
+    method: str
+    calls: int  # per client thread
+    request: int = 64
+    response: Optional[int] = None  # None echoes the request
+    messages: int = 16  # per stream
+    judge_switches: bool = True
+
+
+# The large-message ones cover framing and copying, which 64-byte calls hardly
+# exercise. Their responses are made once and reused, so the server doesn't
+# allocate a MiB per call itself. Their context switches are shown but not
+# judged: most are the server waiting for the client, so they go up when the
+# server gets faster.
 SCENARIOS = {
-    "low-level unary": ("lowlevel", UNARY, 1500),
-    "server() unary": ("sync", UNARY, 1500),
-    "aio.server() unary": ("aio", UNARY, 1500),
-    "server() stream": ("sync", STREAM, 300),
-    "aio.server() stream": ("aio", STREAM, 300),
+    "low-level unary": Scenario("lowlevel", UNARY, 1500),
+    "server() unary": Scenario("sync", UNARY, 1500),
+    "aio.server() unary": Scenario("aio", UNARY, 1500),
+    "server() stream": Scenario("sync", STREAM, 300),
+    "aio.server() stream": Scenario("aio", STREAM, 300),
+    "low-level 1 MiB request": Scenario(
+        "lowlevel", UNARY, 200, MIB, 64, judge_switches=False
+    ),
+    "low-level 1 MiB response": Scenario(
+        "lowlevel", UNARY, 200, 64, MIB, judge_switches=False
+    ),
+    "server() 1 MiB stream": Scenario(
+        "sync", STREAM, 100, 64, MIB, 4, judge_switches=False
+    ),
 }
 
 # Smallest change reported as a regression or an improvement: twice the
@@ -51,10 +75,11 @@ THRESHOLDS = {"cpu_us": 0.10, "vcs": 0.07}
 METRICS = {"cpu_us": "CPU µs/call", "vcs": "context switches/call"}
 
 
-def serve(kind: str, port: int) -> None:
+def serve(kind: str, port: int, response: Optional[int], messages: int) -> None:
     import grpc
 
     target = f"127.0.0.1:{port}"
+    data = b"x" * response if response is not None else None
     if kind == "lowlevel":
         from pygrpc_native import EVENT_CALL, NativeGrpcFront
 
@@ -64,18 +89,18 @@ def serve(kind: str, port: int) -> None:
         while (events := front.recv_batch(256)) is not None:
             for event, call_id, _, payload, _ in events:
                 if event == EVENT_CALL:
-                    front.respond(call_id, payload)
+                    front.respond(call_id, payload if data is None else data)
         return
 
     if kind == "aio":
         import pygrpc_native.aio
 
         async def unary(request, context):
-            return request
+            return request if data is None else data
 
         async def stream(request, context):
-            for _ in range(STREAM_MESSAGES):
-                yield request
+            for _ in range(messages):
+                yield request if data is None else data
 
         async def main() -> None:
             server = pygrpc_native.aio.server()
@@ -93,11 +118,11 @@ def serve(kind: str, port: int) -> None:
     import pygrpc_native
 
     def sync_unary(request, context):
-        return request
+        return request if data is None else data
 
     def sync_stream(request, context):
-        for _ in range(STREAM_MESSAGES):
-            yield request
+        for _ in range(messages):
+            yield request if data is None else data
 
     server = pygrpc_native.server(ThreadPoolExecutor(8))
     server.add_registered_method_handlers(
@@ -116,9 +141,10 @@ def _handlers(grpc, unary, stream):
     }
 
 
-def client(method: str, port: int, calls: int, threads: int) -> None:
+def client(method: str, port: int, calls: int, threads: int, size: int) -> None:
     import grpc
 
+    payload = b"x" * size
     channels = [grpc.insecure_channel(f"127.0.0.1:{port}") for _ in range(threads)]
     for channel in channels:
         grpc.channel_ready_future(channel).result(30)
@@ -126,13 +152,13 @@ def client(method: str, port: int, calls: int, threads: int) -> None:
         rpcs = [ch.unary_stream(method) for ch in channels]
 
         def call(rpc):
-            for _ in rpc(PAYLOAD):
+            for _ in rpc(payload):
                 pass
     else:
         rpcs = [ch.unary_unary(method) for ch in channels]
 
         def call(rpc):
-            rpc(PAYLOAD)
+            rpc(payload)
 
     def run(rpc, n):
         for _ in range(n):
@@ -177,10 +203,11 @@ def _free_port() -> int:
 
 
 def measure(python: str, scenario: str) -> dict:
-    kind, method, calls = SCENARIOS[scenario]
+    sc = SCENARIOS[scenario]
     port = _free_port()
+    response = "echo" if sc.response is None else str(sc.response)
     server = subprocess.Popen(
-        [python, __file__, "serve", kind, str(port)],
+        [python, __file__, "serve", sc.kind, str(port), response, str(sc.messages)],
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -191,8 +218,8 @@ def measure(python: str, scenario: str) -> dict:
             raise RuntimeError(f"{python}: server for {scenario} didn't start")
         clients = [
             subprocess.Popen(
-                [sys.executable, __file__, "client", method]
-                + [str(port), str(calls), str(CLIENT_THREADS)],
+                [sys.executable, __file__, "client", sc.method]
+                + [str(port), str(sc.calls), str(CLIENT_THREADS), str(sc.request)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 text=True,
@@ -214,7 +241,7 @@ def measure(python: str, scenario: str) -> dict:
         for p in [*clients, server]:
             p.kill()
             p.wait()
-    total = CLIENT_PROCS * CLIENT_THREADS * calls
+    total = CLIENT_PROCS * CLIENT_THREADS * sc.calls
     return {"cpu_us": (cpu1 - cpu0) / total * 1e6, "vcs": (vcs1 - vcs0) / total}
 
 
@@ -261,7 +288,11 @@ def compare(base: str, head: str, rounds: int, seed: int) -> dict:
                 "head": statistics.median(h),
                 "change": statistics.median(ratios) - 1,
                 "worse": sum(r > 1 for r in ratios),
-                "verdict": verdict(ratios, THRESHOLDS[metric]),
+                "verdict": (
+                    verdict(ratios, THRESHOLDS[metric])
+                    if metric == "cpu_us" or SCENARIOS[scenario].judge_switches
+                    else "not judged"
+                ),
                 "base_runs": b,
                 "head_runs": h,
             }
@@ -341,8 +372,10 @@ def main() -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "serve":
-        serve(sys.argv[2], int(sys.argv[3]))
+        response = None if sys.argv[4] == "echo" else int(sys.argv[4])
+        serve(sys.argv[2], int(sys.argv[3]), response, int(sys.argv[5]))
     elif len(sys.argv) > 1 and sys.argv[1] == "client":
-        client(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]))
+        args = [int(a) for a in sys.argv[3:7]]
+        client(sys.argv[2], *args)
     else:
         main()
