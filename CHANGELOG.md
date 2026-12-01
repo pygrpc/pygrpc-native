@@ -4,10 +4,22 @@ All notable changes are listed here. The project follows
 [semantic versioning](https://semver.org); see
 [Compatibility](README.md#compatibility) for what that covers.
 
-## Unreleased
+## 0.8.2 (2026-12-01)
+
+### Changed
+
+- Uncompressed native calls read request frames and write response frames
+  directly instead of going through tonic's codec, which saves a copy of each
+  message in each direction. Server CPU per call drops 2 to 10% for small calls
+  and up to 64% for large messages. Compressed calls and the fallback are
+  unchanged. (#169, #174)
 
 ### Fixed
 
+- When one event in a batch can't be handed to Python, such as a request too
+  large to copy into `bytes`, only its own call is ended, with
+  `RESOURCE_EXHAUSTED` for a `MemoryError` and `INTERNAL` otherwise.
+  `recv_batch()` used to raise and lose the whole batch. (#179)
 - TCP listeners use a backlog of 4096 (capped by `net.core.somaxconn`) instead
   of 128, so a burst of new connections no longer waits for SYN retransmits.
   (#168)
