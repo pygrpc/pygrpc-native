@@ -5,6 +5,8 @@ from concurrent import futures
 from typing import cast
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -246,3 +248,50 @@ def test_message_over_the_receive_limit_never_reaches_python() -> None:
     finally:
         front.close()
     assert seen == [1024]
+
+
+# A server whose address space is capped once the requests are queued, so
+# that copying the big one into bytes fails and the small ones still fit.
+_CAPPED_SERVER = """
+import resource, sys
+from pygrpc_native import EVENT_CALL, NativeGrpcFront
+front = NativeGrpcFront("127.0.0.1:0", [("/t.S/Echo", False)])
+front.start()
+print(front.bound_port, flush=True)
+sys.stdin.readline()
+with open("/proc/self/status") as status:
+    size = next(int(line.split()[1]) for line in status if line.startswith("VmSize"))
+resource.setrlimit(resource.RLIMIT_AS, (size * 1024 + (32 << 20), resource.RLIM_INFINITY))
+for kind, call_id, _, payload, _ in front.recv_batch(16, 5000) or []:
+    if kind == EVENT_CALL:
+        front.respond(call_id, b"ok")
+sys.stdin.readline()
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="caps the address space")
+def test_a_request_that_cant_be_copied_fails_alone() -> None:
+    server = subprocess.Popen(
+        [sys.executable, "-c", _CAPPED_SERVER],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        port = int(server.stdout.readline())
+        options = [("grpc.max_send_message_length", -1)]
+        with grpc.insecure_channel(f"127.0.0.1:{port}", options=options) as channel:
+            echo = channel.unary_unary("/t.S/Echo")
+            big = echo.future(bytes(64 << 20), timeout=20)
+            time.sleep(1)
+            small = [echo.future(b"x", timeout=20) for _ in range(3)]
+            time.sleep(0.5)
+            server.stdin.write("go\n")
+            server.stdin.flush()
+            assert [call.result() for call in small] == [b"ok"] * 3
+            with pytest.raises(grpc.RpcError) as error:
+                big.result()
+            assert _code(error.value) is grpc.StatusCode.RESOURCE_EXHAUSTED
+    finally:
+        server.kill()
+        server.wait()
