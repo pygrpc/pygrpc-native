@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use crossbeam_channel::{Receiver, RecvTimeoutError, TryRecvError};
-use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyMemoryError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
@@ -453,13 +453,7 @@ impl NativeGrpcFront {
         if closed && batch.is_empty() {
             return Ok(None);
         }
-        let items = PyList::empty(py);
-        let mut spent = Vec::new();
-        for event in batch {
-            items.append(event_details_tuple(py, event, &mut spent)?)?;
-        }
-        self.release(py, spent);
-        Ok(Some(items))
+        Ok(Some(self.convert_all(py, batch, event_details_tuple)))
     }
 
     /// Like ``recv_batch``, with a sixth item on every event:
@@ -760,7 +754,7 @@ impl NativeGrpcFront {
         py: Python<'py>,
         max_events: usize,
         timeout_ms: Option<u64>,
-        convert: fn(Python<'py>, Event, &mut Vec<Payload>) -> PyResult<Bound<'py, PyTuple>>,
+        convert: Convert<'py>,
     ) -> PyResult<Option<Bound<'py, PyList>>> {
         if max_events == 0 {
             return Err(PyValueError::new_err("max_events must be greater than 0"));
@@ -795,13 +789,53 @@ impl NativeGrpcFront {
         if closed && batch.is_empty() {
             return Ok(None);
         }
+        Ok(Some(self.convert_all(py, batch, convert)))
+    }
+
+    /// Converts a batch of events. One that can't be converted, say because
+    /// its request is too big to copy, ends its own call instead of losing
+    /// the batch.
+    fn convert_all<'py>(
+        &self,
+        py: Python<'py>,
+        batch: Vec<Event>,
+        convert: Convert<'py>,
+    ) -> Bound<'py, PyList> {
+        enum Waiting {
+            Call(u64),
+            Resolve(u64),
+            Nothing,
+        }
         let items = PyList::empty(py);
         let mut spent = Vec::new();
         for event in batch {
-            items.append(convert(py, event, &mut spent)?)?;
+            let waiting = match &event {
+                Event::Call { call_id, .. } => Waiting::Call(*call_id),
+                Event::Resolve { resolve_id, .. } => Waiting::Resolve(*resolve_id),
+                _ => Waiting::Nothing,
+            };
+            let added = convert(py, event, &mut spent).and_then(|item| items.append(item));
+            if let Err(err) = added {
+                log::warn!("gRPC server could not hand an event to Python: {err}");
+                match waiting {
+                    Waiting::Call(call_id) => {
+                        let status = if err.is_instance_of::<PyMemoryError>(py) {
+                            Status::resource_exhausted("Not enough memory for the request")
+                        } else {
+                            Status::internal("Could not hand the request to the server")
+                        };
+                        self.end_call(call_id, status);
+                    }
+                    // Forwarded, as when the lookup fails, and asked again next time.
+                    Waiting::Resolve(resolve_id) => {
+                        let _ = self.shared.resolved(resolve_id, None, false);
+                    }
+                    Waiting::Nothing => {}
+                }
+            }
         }
         self.release(py, spent);
-        Ok(Some(items))
+        items
     }
 
     /// Frees request frames without the GIL: they come from the io threads'
@@ -812,6 +846,8 @@ impl NativeGrpcFront {
         }
     }
 }
+
+type Convert<'py> = fn(Python<'py>, Event, &mut Vec<Payload>) -> PyResult<Bound<'py, PyTuple>>;
 
 const STATUS_DETAILS_KEY: &str = "grpc-status-details-bin";
 
