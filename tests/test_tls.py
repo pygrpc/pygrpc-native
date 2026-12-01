@@ -63,11 +63,12 @@ def handlers() -> dict[str, grpc.RpcMethodHandler]:
 
 def describe(context: Any) -> bytes:
     # The ssl_ keys say how the connection was set up, not who the client is,
-    # and each grpcio version has its own.
+    # and each grpcio version has its own. So does x509_local_principal, the
+    # server's own certificate, which grpcio adds from 1.86.
     auth = {
         key: value
         for key, value in context.auth_context().items()
-        if not key.startswith("ssl_")
+        if not key.startswith("ssl_") and key != "x509_local_principal"
     }
     found = (
         sorted(auth.items()),

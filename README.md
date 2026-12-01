@@ -185,8 +185,9 @@ As in grpcio, a value that isn't an integer is ignored.
 - rustls is stricter about certificates than grpcio. For example, it refuses
   a client certificate marked as a CA.
 - `auth_context()` doesn't have grpcio's `ssl_` keys, such as
-  `ssl_session_reused`, and rare subject attributes can look different in
-  `x509_subject`.
+  `ssl_session_reused`, or `x509_local_principal`, which grpcio 1.86 added
+  for the server's own certificate. Rare subject attributes can look
+  different in `x509_subject`.
 - TLS ends at the native server. Methods on the fallback see a local insecure
   connection and no client certificate.
 
