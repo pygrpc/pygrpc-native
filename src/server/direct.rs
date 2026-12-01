@@ -28,10 +28,9 @@ const INLINE_MESSAGE: usize = 16 * 1024;
 // tonic does, up to this many bytes.
 const STREAM_BATCH: usize = 32 * 1024;
 
-// Request frames this small on average cost more to keep than to copy; past
-// this many, the message is read into one buffer instead, as tonic does.
-const SMALL_FRAME: usize = 1024;
-const SMALL_FRAMES: usize = 16;
+// A DATA frame shorter than this shares h2's read buffer with whatever was
+// read along with it, so it's copied before the message waits for more.
+const FULL_FRAME: usize = 16 * 1024;
 
 // The buffer a stream's frames are cut from, kept for the whole stream so a
 // message sent alone doesn't allocate, as tonic's encoder does.
@@ -165,9 +164,7 @@ async fn read_request(
 ) -> Result<tonic::Request<Payload>, Status> {
     let (parts, mut body) = request.into_parts();
     let mut headers = parts.headers;
-    let mut frames: Vec<Bytes> = Vec::new();
-    let mut joined: Option<BytesMut> = None;
-    let mut buffered = 0;
+    let mut incoming = Incoming::default();
     let mut message = None;
     let mut rest = Rest::default();
     while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
@@ -187,42 +184,13 @@ async fn read_request(
         if frame.is_empty() {
             continue;
         }
-        buffered += frame.len();
-        match &mut joined {
-            Some(joined) => joined.extend_from_slice(&frame),
-            None => {
-                frames.push(frame);
-                if frames.len() > SMALL_FRAMES && buffered < frames.len() * SMALL_FRAME {
-                    let mut buf = BytesMut::with_capacity(buffered);
-                    for frame in frames.drain(..) {
-                        buf.extend_from_slice(&frame);
-                    }
-                    joined = Some(buf);
-                }
-            }
-        }
-        if buffered < HEADER_LEN {
-            continue;
-        }
-        let header = match &joined {
-            Some(joined) => joined[..HEADER_LEN].try_into().unwrap(),
-            None => prefix(&frames),
-        };
-        check_flag(header[0])?;
-        let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        if buffered >= HEADER_LEN + len {
-            let frames = match joined.take() {
-                Some(joined) => vec![joined.freeze()],
-                None => std::mem::take(&mut frames),
-            };
-            let last = frames.last().unwrap().clone();
-            let used = last.len() - (buffered - HEADER_LEN - len);
-            message = Some(take_message(frames, len));
-            rest.read(&last[used..])?;
+        if let Some((payload, after)) = incoming.push(frame)? {
+            message = Some(payload);
+            rest.read(&after)?;
         }
     }
     let message = message.ok_or_else(|| {
-        if buffered == 0 {
+        if incoming.buffered == 0 {
             Status::internal("Missing request message.")
         } else {
             Status::internal("Unexpected EOF decoding stream.")
@@ -234,6 +202,45 @@ async fn read_request(
         parts.extensions,
         message,
     ))
+}
+
+/// A request message's DATA frames as they arrive.
+#[derive(Default)]
+struct Incoming {
+    frames: Vec<Bytes>,
+    copied: BytesMut,
+    buffered: usize,
+}
+
+impl Incoming {
+    /// Adds a frame. Once the message is complete, returns it and the bytes
+    /// that followed it in the last frame.
+    fn push(&mut self, frame: Bytes) -> Result<Option<(Payload, Bytes)>, Status> {
+        self.buffered += frame.len();
+        let mut len = None;
+        if self.buffered >= HEADER_LEN {
+            let seen = self.frames.iter().map(|f| &f[..]);
+            let header = prefix(seen.chain([&self.copied[..], &frame[..]]));
+            check_flag(header[0])?;
+            len = Some(u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize);
+        }
+        let complete = len.is_some_and(|len| self.buffered >= HEADER_LEN + len);
+        if !complete && frame.len() < FULL_FRAME {
+            self.copied.extend_from_slice(&frame);
+            return Ok(None);
+        }
+        if !self.copied.is_empty() {
+            self.frames.push(self.copied.split().freeze());
+        }
+        self.frames.push(frame);
+        let Some(len) = len.filter(|_| complete) else {
+            return Ok(None);
+        };
+        let frames = std::mem::take(&mut self.frames);
+        let last = frames.last().expect("a frame was just pushed").clone();
+        let used = last.len() - (self.buffered - HEADER_LEN - len);
+        Ok(Some((take_message(frames, len), last.slice(used..))))
+    }
 }
 
 fn check_flag(flag: u8) -> Result<(), Status> {
@@ -287,7 +294,7 @@ impl Rest {
     }
 }
 
-fn prefix(frames: &[Bytes]) -> [u8; HEADER_LEN] {
+fn prefix<'a>(frames: impl IntoIterator<Item = &'a [u8]>) -> [u8; HEADER_LEN] {
     let mut header = [0; HEADER_LEN];
     let mut at = 0;
     for frame in frames {
@@ -426,5 +433,49 @@ impl Body for StreamBody {
 
     fn is_end_stream(&self) -> bool {
         self.done && self.held.is_none() && self.trailers.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn within(buffer: &Bytes, part: &Bytes) -> bool {
+        let start = buffer.as_ptr() as usize;
+        let at = part.as_ptr() as usize;
+        at >= start && at < start + buffer.len()
+    }
+
+    // Short frames the message waits past are copied out of the shared read
+    // buffer; full frames and the frame that ends the message are not.
+    #[test]
+    fn copies_only_short_frames_it_waits_past() {
+        let len = 2 * FULL_FRAME;
+        let mut wire = vec![0u8];
+        wire.extend_from_slice(&(len as u32).to_be_bytes());
+        wire.extend((0..len).map(|i| i as u8));
+        let read_buffer = Bytes::from(wire);
+        let cuts = [
+            0,
+            HEADER_LEN,
+            HEADER_LEN + 1000,
+            HEADER_LEN + 1000 + FULL_FRAME,
+        ];
+        let mut incoming = Incoming::default();
+        for pair in cuts.windows(2) {
+            let frame = read_buffer.slice(pair[0]..pair[1]);
+            assert!(incoming.push(frame).unwrap().is_none());
+        }
+        let last = read_buffer.slice(cuts[3]..);
+        let (payload, after) = incoming.push(last).unwrap().expect("complete");
+        assert!(after.is_empty());
+        let Payload::Frames(parts, total) = payload else {
+            panic!("expected frames");
+        };
+        assert_eq!(total, len);
+        let joined: Vec<u8> = parts.iter().flat_map(|p| p.iter().copied()).collect();
+        assert_eq!(joined[..], read_buffer[HEADER_LEN..]);
+        let kept: Vec<bool> = parts.iter().map(|p| within(&read_buffer, p)).collect();
+        assert_eq!(kept, [false, true, true]);
     }
 }
