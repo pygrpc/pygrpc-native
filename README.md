@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/LMCache/pygrpc-native/main/assets/lmcache-wordmark-on-dark.svg">
-    <img src="https://raw.githubusercontent.com/LMCache/pygrpc-native/main/assets/lmcache-wordmark.svg" alt="LMCache" width="320">
+    <img src="https://raw.githubusercontent.com/LMCache/pygrpc-native/main/assets/lmcache-wordmark.svg" alt="LMCache" width="45%">
   </picture>
 </p>
 
