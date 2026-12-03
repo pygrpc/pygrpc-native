@@ -1,12 +1,16 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/LMCache/pygrpc-native/main/assets/logo.png" alt="pygrpc-native" width="96">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/LMCache/pygrpc-native/main/assets/lmcache-wordmark-on-dark.svg">
+    <img src="https://raw.githubusercontent.com/LMCache/pygrpc-native/main/assets/lmcache-wordmark.svg" alt="LMCache" width="320">
+  </picture>
 </p>
 
 <h1 align="center">pygrpc-native</h1>
 
 <p align="center">
   A gRPC server for Python that does the HTTP/2 and gRPC work in Rust, outside the GIL.<br>
-  Your handlers stay in Python.
+  Your handlers stay in Python.<br>
+  Part of the <a href="https://github.com/LMCache/LMCache">LMCache</a> project.
 </p>
 
 <p align="center">
