@@ -1,5 +1,10 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/pygrpc/pygrpc-native/main/assets/logo.png" alt="pygrpc-native" width="96">
+  <a href="https://github.com/LMCache/LMCache">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/LMCache/pygrpc-native/main/assets/lmcache-wordmark-on-dark.svg">
+      <img src="https://raw.githubusercontent.com/LMCache/pygrpc-native/main/assets/lmcache-wordmark.svg" alt="LMCache" width="45%">
+    </picture>
+  </a>
 </p>
 
 <h1 align="center">pygrpc-native</h1>
@@ -12,12 +17,12 @@
 <p align="center">
   <a href="https://pypi.org/project/pygrpc-native/"><img src="https://img.shields.io/pypi/v/pygrpc-native?logo=pypi&logoColor=white&label=PyPI" alt="PyPI"></a>
   <a href="https://pypi.org/project/pygrpc-native/"><img src="https://img.shields.io/pypi/pyversions/pygrpc-native?logo=python&logoColor=white" alt="Python versions"></a>
-  <a href="https://github.com/pygrpc/pygrpc-native/actions/workflows/ci.yml"><img src="https://github.com/pygrpc/pygrpc-native/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/pygrpc/pygrpc-native/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"></a>
+  <a href="https://github.com/LMCache/pygrpc-native/actions/workflows/ci.yml"><img src="https://github.com/LMCache/pygrpc-native/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/LMCache/pygrpc-native/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"></a>
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/pygrpc/pygrpc-native/main/assets/how-it-works-light.svg" alt="With grpc.server(), C-core does HTTP/2 and Python handles each call's events one at a time under the GIL. With pygrpc_native.server(), Rust threads do HTTP/2 and the per-call work outside the GIL and hand calls to Python in batches." width="100%">
+  <img src="https://raw.githubusercontent.com/LMCache/pygrpc-native/main/assets/how-it-works-light.svg" alt="With grpc.server(), C-core does HTTP/2 and Python handles each call's events one at a time under the GIL. With pygrpc_native.server(), Rust threads do HTTP/2 and the per-call work outside the GIL and hand calls to Python in batches." width="100%">
 </p>
 
 When a Python gRPC server runs short of CPU, the usual answers are more server
@@ -85,7 +90,7 @@ be read back:
 ```
 
 For runnable sync and asyncio servers with a grpcio client, see
-[examples/README.md](https://github.com/pygrpc/pygrpc-native/blob/main/examples/README.md).
+[examples/README.md](https://github.com/LMCache/pygrpc-native/blob/main/examples/README.md).
 
 To build from source, you need Rust 1.88 or later and a C compiler:
 
@@ -215,12 +220,12 @@ threading.Thread(target=serve).start()
 ```
 
 Streaming, call details, response metadata, bearer tokens, TLS and metrics are
-covered in [docs/low-level-api.md](https://github.com/pygrpc/pygrpc-native/blob/main/docs/low-level-api.md).
+covered in [docs/low-level-api.md](https://github.com/LMCache/pygrpc-native/blob/main/docs/low-level-api.md).
 
 ## Benchmarks
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/pygrpc/pygrpc-native/main/assets/benchmark.gif" alt="benchmarks/echo.py against grpc.server(), then against pygrpc_native.server()" width="100%">
+  <img src="https://raw.githubusercontent.com/LMCache/pygrpc-native/main/assets/benchmark.gif" alt="benchmarks/echo.py against grpc.server(), then against pygrpc_native.server()" width="100%">
 </p>
 
 An empty unary handler on an Apple M4 Pro, called by grpcio clients on the
@@ -236,7 +241,7 @@ median of five runs:
 | Low-level API | 12,191 | 62,664 |
 
 On a 40-vCPU Linux container with pygrpc-native 0.1.0, the low-level API
-answered about 12x as many calls as grpcio at 32 threads. The [benchmark README](https://github.com/pygrpc/pygrpc-native/blob/main/benchmarks/README.md)
+answered about 12x as many calls as grpcio at 32 threads. The [benchmark README](https://github.com/LMCache/pygrpc-native/blob/main/benchmarks/README.md)
 has all the numbers and explains how they were measured.
 
 ## Limitations
@@ -277,11 +282,11 @@ compatible within 0.x:
 - `server()` and `aio.server()` follow grpcio's API. Any difference from
   grpcio's behavior is a bug unless this README lists it.
 
-Changes are listed in [CHANGELOG.md](https://github.com/pygrpc/pygrpc-native/blob/main/CHANGELOG.md).
+Changes are listed in [CHANGELOG.md](https://github.com/LMCache/pygrpc-native/blob/main/CHANGELOG.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](https://github.com/pygrpc/pygrpc-native/blob/main/CONTRIBUTING.md).
+See [CONTRIBUTING.md](https://github.com/LMCache/pygrpc-native/blob/main/CONTRIBUTING.md).
 Every commit needs a DCO sign-off (`git commit -s`).
 
 ## License
